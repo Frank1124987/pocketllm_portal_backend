@@ -1,4 +1,4 @@
-"""Authentication routes - Firebase Authentication integration"""
+"""Authentication routes - Firebase Authentication integration with Guest Support"""
 from flask import Blueprint, request, jsonify, current_app
 from functools import wraps
 
@@ -23,6 +23,40 @@ def require_auth(f):
         
         # Attach user info to request
         request.user = user_info
+        return f(*args, **kwargs)
+    
+    return decorated_function
+
+def optional_auth(f):
+    """
+    Decorator for optional authentication
+    Allows both authenticated and guest users
+    Sets request.user if authenticated, or None if guest
+    """
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        auth_header = request.headers.get('Authorization')
+        
+        # No auth header or bearer token = guest user
+        if not auth_header or not auth_header.startswith('Bearer '):
+            request.user = None
+            request.is_guest = True
+            return f(*args, **kwargs)
+        
+        token = auth_header.split('Bearer ')[1]
+        
+        # Verify token with Firebase
+        user_info = current_app.firebase_service.verify_token(token)
+        
+        if not user_info:
+            # Invalid token - treat as guest
+            request.user = None
+            request.is_guest = True
+        else:
+            # Valid token - authenticated user
+            request.user = user_info
+            request.is_guest = False
+        
         return f(*args, **kwargs)
     
     return decorated_function
