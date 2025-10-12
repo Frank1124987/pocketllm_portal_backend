@@ -93,4 +93,4 @@ if __name__ == '__main__':
     print("Starting server on http://0.0.0.0:5000")
     print("CORS enabled for all origins (development mode)")
     print("=" * 60)
-    app.run(debug=True, host='0.0.0.0', port=5000, threaded=True)
+    app.run(debug=False, host='0.0.0.0', port=8080, threaded=True)

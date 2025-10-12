@@ -79,6 +79,7 @@ def inference():
         # )
         
         # Generate inference using Ollama
+        print("="*60, messages)
         response = inference_service.generate(messages, parameters)
         
         latency = (time.time() - start_time) * 1000
