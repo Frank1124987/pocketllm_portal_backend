@@ -1,67 +1,180 @@
-"""Inference Service - Simulated LLM inference"""
+"""Inference Service - Ollama Integration for DeepSeek-R1"""
+import requests
+import json
 import time
 
 class InferenceService:
-    @staticmethod
-    def generate_response(messages, parameters=None):
+    def __init__(self, model_name="deepseek-r1:1.5b", ollama_url="http://localhost:11434"):
         """
-        Simulate LLM inference
+        Initialize Ollama inference service
         
         Args:
-            messages: List of messages in format [{"role": "...", "content": "..."}]
-            parameters: Dict with temperature, maxTokens, etc.
+            model_name: Name of the Ollama model (default: deepseek-r1:1.5b)
+            ollama_url: URL of the Ollama API (default: http://localhost:11434)
+        """
+        self.model_name = model_name
+        self.ollama_url = ollama_url
+        self.generate_endpoint = f"{ollama_url}/api/generate"
+        self.chat_endpoint = f"{ollama_url}/api/chat"
+    
+    def check_ollama_connection(self):
+        """Check if Ollama is running and accessible"""
+        try:
+            response = requests.get(f"{self.ollama_url}/api/tags", timeout=5)
+            return response.status_code == 200
+        except Exception as e:
+            print(f"Failed to connect to Ollama: {e}")
+            return False
+    
+    def generate(self, messages, parameters=None):
+        """
+        Generate response using Ollama chat API
+        
+        Args:
+            messages: List of messages in OpenAI format [{"role": "...", "content": "..."}]
+            parameters: Dict with temperature, max_tokens, etc.
+        
+        Returns:
+            Generated response text
         """
         if parameters is None:
             parameters = {}
         
-        # Simulate inference delay based on conversation length
-        base_delay = 1.0
-        history_factor = len(messages) * 0.05
-        inference_delay = base_delay + history_factor + 0.5  # Add randomness
+        try:
+            # Prepare request payload for Ollama chat API
+            payload = {
+                "model": self.model_name,
+                "messages": messages,
+                "stream": False,  # Get complete response at once
+                "options": {}
+            }
+            
+            # Map parameters to Ollama options
+            if "temperature" in parameters:
+                payload["options"]["temperature"] = parameters["temperature"]
+            
+            if "maxTokens" in parameters or "max_tokens" in parameters:
+                max_tokens = parameters.get("maxTokens") or parameters.get("max_tokens")
+                payload["options"]["num_predict"] = max_tokens
+            
+            if "top_p" in parameters:
+                payload["options"]["top_p"] = parameters["top_p"]
+            
+            # Make request to Ollama
+            start_time = time.time()
+            response = requests.post(
+                self.chat_endpoint,
+                json=payload,
+                timeout=120  # 2 minute timeout for longer responses
+            )
+            
+            response.raise_for_status()
+            result = response.json()
+            
+            # Extract response text
+            if "message" in result and "content" in result["message"]:
+                return result["message"]["content"]
+            else:
+                raise Exception("Unexpected response format from Ollama")
         
-        time.sleep(inference_delay)
+        except requests.exceptions.Timeout:
+            print("Ollama request timed out")
+            return self._fallback_response(messages)
         
-        # Extract last user message for context-aware responses
+        except requests.exceptions.ConnectionError:
+            print("Failed to connect to Ollama - using fallback")
+            return self._fallback_response(messages)
+        
+        except Exception as e:
+            print(f"Ollama inference error: {e}")
+            return self._fallback_response(messages)
+    
+    def generate_streaming(self, messages, parameters=None):
+        """
+        Generate response using Ollama with streaming (for future use)
+        
+        Args:
+            messages: List of messages in OpenAI format
+            parameters: Dict with temperature, max_tokens, etc.
+        
+        Yields:
+            Response chunks as they arrive
+        """
+        if parameters is None:
+            parameters = {}
+        
+        try:
+            payload = {
+                "model": self.model_name,
+                "messages": messages,
+                "stream": True,
+                "options": {}
+            }
+            
+            # Map parameters
+            if "temperature" in parameters:
+                payload["options"]["temperature"] = parameters["temperature"]
+            
+            if "maxTokens" in parameters or "max_tokens" in parameters:
+                max_tokens = parameters.get("maxTokens") or parameters.get("max_tokens")
+                payload["options"]["num_predict"] = max_tokens
+            
+            # Stream response
+            response = requests.post(
+                self.chat_endpoint,
+                json=payload,
+                stream=True,
+                timeout=120
+            )
+            
+            response.raise_for_status()
+            
+            for line in response.iter_lines():
+                if line:
+                    chunk = json.loads(line)
+                    if "message" in chunk and "content" in chunk["message"]:
+                        yield chunk["message"]["content"]
+                    
+                    # Check if done
+                    if chunk.get("done", False):
+                        break
+        
+        except Exception as e:
+            print(f"Ollama streaming error: {e}")
+            yield self._fallback_response(messages)
+    
+    def _fallback_response(self, messages):
+        """
+        Fallback response when Ollama is unavailable
+        
+        Args:
+            messages: List of messages
+        
+        Returns:
+            Fallback response text
+        """
+        # Extract last user message
         last_user_message = ""
         for msg in reversed(messages):
             if msg.get('role') == 'user':
-                last_user_message = msg.get('content', '').lower()
+                last_user_message = msg.get('content', '')
                 break
         
-        # Get system message if present
-        system_message = ""
-        for msg in messages:
-            if msg.get('role') == 'system':
-                system_message = msg.get('content', '')
-                break
-        
-        # Context-aware response patterns
-        responses = {
-            'hello': 'Hello! Thanks for reaching out. How can I assist you today?',
-            'hi': 'Hi there! What can I help you with?',
-            'what is': 'That\'s a great question! Let me explain what that is.',
-            'how': 'That\'s a good question! Here\'s how you can approach this:',
-            'help': 'I\'d be happy to help! Could you tell me more about what you need?',
-            'thanks': 'You\'re very welcome! Feel free to ask me anything else.',
-            'thank': 'You\'re welcome! Is there anything else I can help you with?',
-            'goodbye': 'Goodbye! It was nice talking with you. Have a great day!',
-            'bye': 'Bye! Feel free to reach out anytime. Take care!',
-        }
-        
-        # Find matching response
-        response = None
-        for key, value in responses.items():
-            if key in last_user_message:
-                response = value
-                break
-        
-        # If no specific match, generate context-aware response
-        if not response:
-            user_count = sum(1 for msg in messages if msg.get('role') == 'user')
-            response = f"I received your message. This is message {user_count} in our conversation.\n\n"
-            response += f"Your message: \"{last_user_message[:60]}...\"\n\n"
-            response += "This is a simulated response from a lightweight LLM running on CPU. "
-            response += "In production, this would use the actual model inference with proper context understanding. "
-            response += f"I'm operating with this system instruction: \"{system_message[:60]}...\""
-        
-        return response
+        return (
+            f"⚠️ Unable to connect to Ollama at {self.ollama_url}.\n\n"
+            f"Your message: \"{last_user_message[:100]}{'...' if len(last_user_message) > 100 else ''}\"\n\n"
+            f"Please ensure:\n"
+            f"1. Ollama is running (ollama serve)\n"
+            f"2. Model '{self.model_name}' is installed (ollama pull {self.model_name})\n"
+            f"3. Ollama is accessible at {self.ollama_url}\n\n"
+            f"To start Ollama: Run 'ollama serve' in a terminal"
+        )
+    
+    @staticmethod
+    def generate_response(messages, parameters=None):
+        """
+        Compatibility method for existing code
+        Uses the instance method internally
+        """
+        service = InferenceService()
+        return service.generate(messages, parameters)

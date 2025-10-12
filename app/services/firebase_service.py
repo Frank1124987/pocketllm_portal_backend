@@ -20,7 +20,6 @@ class FirebaseService:
             if not firebase_admin._apps:
                 # Try to get credentials from environment or file
                 cred_path = os.getenv('FIREBASE_CREDENTIALS_PATH', 'firebase-credentials.json')
-                # print("------------------------",cred_path)
                 if os.path.exists(cred_path):
                     cred = credentials.Certificate(cred_path)
                 else:
