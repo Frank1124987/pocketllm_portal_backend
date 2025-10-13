@@ -346,32 +346,17 @@ def dev_inference():
         
         start_time = time.time()
         
-
-        # Cache miss - generate new response
-        current_app.telemetry_service.log(
-            'INFO',
-            'DEV_API',
-            f'Cache MISS for developer endpoint, generating response for {user_info["email"]}'
-        )
         
         # Generate inference using Ollama
         response = inference_service.generate(messages, parameters)
         
         latency = (time.time() - start_time) * 1000
         
-        current_app.telemetry_service.log(
-            'INFO',
-            'DEV_API',
-            f'Developer inference completed, user: {user_info["email"]}, '
-            f'latency: {latency:.2f}ms, model: {OLLAMA_MODEL}'
-        )
-        
         return jsonify({
             'response': response,
             'latency': round(latency, 2),
             'tokens': len(response.split()),
             'model': OLLAMA_MODEL,
-            'user': user_info['email']
         }), 200
     
     except Exception as e:
