@@ -5,7 +5,7 @@ Main application entry point
 
 from flask import Flask, request
 from flask_cors import CORS
-from app.services.cache_manager import CacheManager
+from app.services.cache_service import CacheService
 from app.services.model_manager import ModelManager
 from app.services.telemetry_service import TelemetryService
 from app.services.firebase_service import FirebaseService
@@ -27,6 +27,11 @@ def create_app():
              "max_age": 3600
          }})
     
+    # Initialize cache service
+    print("Initializing Cache Service...")
+    app.cache_service = CacheService(max_size=1000, default_ttl=3600)
+    print("✓ Cache Service initialized")
+    
     # Initialize Firebase Service
     print("Initializing Firebase Service...")
     try:
@@ -38,7 +43,6 @@ def create_app():
         app.firebase_service = None
     
     # Initialize other global services
-    app.cache_manager = CacheManager(max_size_mb=500, ttl_seconds=3600)
     app.model_manager = ModelManager()
     app.telemetry_service = TelemetryService()
     

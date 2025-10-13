@@ -1,4 +1,4 @@
-"""Inference routes - Support for both authenticated and guest users with Ollama"""
+"""Inference routes - Support for both authenticated and guest users with Ollama and caching"""
 from flask import Blueprint, request, jsonify, current_app
 from app.routes.auth_routes import optional_auth
 from app.services.inference_service import InferenceService
@@ -21,6 +21,7 @@ def inference():
     Handle inference requests with conversation history using Ollama
     - Authenticated users: Messages saved to Firestore
     - Guest users: Inference only, no data saved
+    - Caching: Responses cached for both user types
     """
     try:
         # Get user info (None if guest)
@@ -39,6 +40,7 @@ def inference():
         
         session_id = data.get('sessionId', 'unknown')
         parameters = data.get('parameters', {})
+        cache_ttl = parameters.get('cache_ttl', 3600)  # Default 1 hour
         
         # For authenticated users, verify session ownership
         if not is_guest and session_id != 'unknown':
@@ -49,52 +51,52 @@ def inference():
         
         start_time = time.time()
         
-        # Check cache (for both authenticated and guest users)
-        # cached_response = current_app.cache_manager.get(messages)
-        # if cached_response:
-        #     latency = (time.time() - start_time) * 1000
+        # Check cache first (for both authenticated and guest users)
+        response = current_app.cache_service.get_cached_inference(messages)
+        flag = False
+        if response:
+            flag = True
+            latency = (time.time() - start_time) * 1000
             
-        #     # Log telemetry
-        #     user_type = 'guest' if is_guest else 'authenticated'
-        #     current_app.telemetry_service.log(
-        #         'INFO', 
-        #         'INFERENCE', 
-        #         f'Cache hit for {user_type} user, session: {session_id}'
-        #     )
+            user_type = 'guest' if is_guest else 'authenticated'
+            current_app.telemetry_service.log(
+                'INFO', 
+                'CACHE', 
+                f'Cache HIT for {user_type} user, session: {session_id}'
+            )
             
-        #     return jsonify({
-        #         'responseId': f'resp_{int(time.time())}',
-        #         'response': cached_response,
-        #         'latency': round(latency, 2),
-        #         'isCached': True,
-        #         'tokens': len(cached_response.split()),
-        #         'isGuest': is_guest,
-        #         'model': OLLAMA_MODEL
-        #     }), 200
-        
-        # current_app.telemetry_service.log(
-        #     'INFO',
-        #     'INFERENCE',
-        #     f'Calling Ollama at {OLLAMA_URL} with model {OLLAMA_MODEL}'
-        # )
-        
-        # Generate inference using Ollama
-        print("="*60, messages)
-        response = inference_service.generate(messages, parameters)
-        
-        latency = (time.time() - start_time) * 1000
-        
-        # Cache the response (for all users)
-        current_app.cache_manager.put(messages, response)
-        
-        # Log telemetry
-        # user_type = 'guest' if is_guest else 'authenticated'
-        # current_app.telemetry_service.log(
-        #     'INFO',
-        #     'INFERENCE',
-        #     f'Generated response for {user_type} user, session: {session_id}, '
-        #     f'latency: {latency:.2f}ms, model: {OLLAMA_MODEL}'
-        # )
+            # return jsonify({
+            #     'responseId': f'resp_{int(time.time())}',
+            #     'response': response,
+            #     'latency': round(latency, 2),
+            #     'isCached': True,
+            #     'tokens': len(response.split()),
+            #     'isGuest': is_guest,
+            #     'model': OLLAMA_MODEL
+            # }), 200
+        else: 
+            # Cache miss - generate new response
+            user_type = 'guest' if is_guest else 'authenticated'
+            current_app.telemetry_service.log(
+                'INFO',
+                'CACHE',
+                f'Cache MISS for {user_type} user, generating response...'
+            )
+            
+            # Generate inference using Ollama
+            response = inference_service.generate(messages, parameters)
+            
+            latency = (time.time() - start_time) * 1000
+            
+            # Cache the response for future requests
+            current_app.cache_service.cache_inference(messages, response, cache_ttl)
+            
+            current_app.telemetry_service.log(
+                'INFO',
+                'INFERENCE',
+                f'Generated response for {user_type}, session: {session_id}, '
+                f'latency: {latency:.2f}ms, model: {OLLAMA_MODEL}, cached for {cache_ttl}s'
+            )
         
         # Save messages to Firestore ONLY for authenticated users
         if not is_guest and session_id != 'unknown':
@@ -113,7 +115,7 @@ def inference():
                         'content': last_user_msg,
                         'type': 'USER',
                         'timestamp': time.time(),
-                        'isCached': False
+                        'isCached': flag
                     }
                     
                     # Create assistant message object
@@ -122,7 +124,7 @@ def inference():
                         'content': response,
                         'type': 'ASSISTANT',
                         'timestamp': time.time(),
-                        'isCached': False,
+                        'isCached': flag,
                         'model': OLLAMA_MODEL
                     }
                     
@@ -132,30 +134,18 @@ def inference():
                     
                     # Update access time
                     current_app.firebase_service.update_session_access_time(session_id)
-                    
-                    current_app.telemetry_service.log(
-                        'INFO',
-                        'STORAGE',
-                        f'Messages saved to Firestore for session: {session_id}'
-                    )
             except Exception as e:
                 # Don't fail the request if storage fails
                 current_app.telemetry_service.log_error(
                     'STORAGE',
                     f'Failed to save messages to Firestore: {str(e)}'
                 )
-        elif is_guest:
-            current_app.telemetry_service.log(
-                'DEBUG',
-                'STORAGE',
-                f'Guest user - messages not saved to Firestore'
-            )
         
         return jsonify({
             'responseId': f'resp_{int(time.time())}',
             'response': response,
             'latency': round(latency, 2),
-            'isCached': False,
+            'isCached': flag,
             'tokens': len(response.split()),
             'conversationLength': len(messages),
             'isGuest': is_guest,
@@ -218,5 +208,95 @@ def list_models():
     except Exception as e:
         return jsonify({
             'error': 'Failed to list models',
+            'message': str(e)
+        }), 500
+
+@bp.route('/cache/stats', methods=['GET'])
+def cache_stats():
+    """Get cache statistics"""
+    try:
+        stats = current_app.cache_service.get_stats()
+        return jsonify(stats), 200
+    except Exception as e:
+        return jsonify({
+            'error': 'Failed to get cache stats',
+            'message': str(e)
+        }), 500
+
+@bp.route('/cache/clear', methods=['POST'])
+def clear_cache():
+    """Clear inference cache"""
+    try:
+        current_app.cache_service.clear_namespace('inference')
+        current_app.telemetry_service.log('INFO', 'CACHE', 'Inference cache cleared')
+        
+        return jsonify({
+            'message': 'Cache cleared successfully'
+        }), 200
+    except Exception as e:
+        return jsonify({
+            'error': 'Failed to clear cache',
+            'message': str(e)
+        }), 500
+
+@bp.route('/cache/config', methods=['POST'])
+def update_cache_config():
+    """Update cache configuration"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({'error': 'No data provided'}), 400
+        
+        # Update max size
+        if 'maxSize' in data:
+            max_size = int(data['maxSize'])
+            if max_size < 10 or max_size > 100000:
+                return jsonify({'error': 'Invalid max_size (must be 10-100000)'}), 400
+            current_app.cache_service.max_size = max_size
+        
+        # Update default TTL
+        if 'ttl' in data:
+            ttl = int(data['ttl'])
+            if ttl < 60 or ttl > 86400:
+                return jsonify({'error': 'Invalid TTL (must be 60-86400 seconds)'}), 400
+            current_app.cache_service.default_ttl = ttl
+        
+        current_app.telemetry_service.log(
+            'INFO', 
+            'CACHE', 
+            f'Cache config updated - max_size: {current_app.cache_service.max_size}, '
+            f'default_ttl: {current_app.cache_service.default_ttl}'
+        )
+        
+        return jsonify({
+            'message': 'Cache configuration updated successfully',
+            'config': {
+                'max_size': current_app.cache_service.max_size,
+                'default_ttl': current_app.cache_service.default_ttl
+            }
+        }), 200
+    except ValueError as e:
+        return jsonify({
+            'error': 'Invalid value',
+            'message': str(e)
+        }), 400
+    except Exception as e:
+        return jsonify({
+            'error': 'Failed to update cache config',
+            'message': str(e)
+        }), 500
+
+@bp.route('/cache/config', methods=['GET'])
+def get_cache_config():
+    """Get current cache configuration"""
+    try:
+        return jsonify({
+            'max_size': current_app.cache_service.max_size,
+            'default_ttl': current_app.cache_service.default_ttl
+        }), 200
+    except Exception as e:
+        return jsonify({
+            'error': 'Failed to get cache config',
             'message': str(e)
         }), 500
