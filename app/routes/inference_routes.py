@@ -1,6 +1,6 @@
 """Inference routes - Support for both authenticated and guest users with Ollama and caching"""
 from flask import Blueprint, request, jsonify, current_app
-from app.routes.auth_routes import optional_auth
+from app.routes.auth_routes import optional_auth, require_auth
 from app.services.inference_service import InferenceService
 import time
 
@@ -302,6 +302,7 @@ def get_cache_config():
         }), 500
 
 @bp.route('/dev/inference', methods=['POST'])
+@require_auth
 def dev_inference():
     """ 
     Direct inference endpoint for developers
@@ -323,21 +324,9 @@ def dev_inference():
         }
     }
     """
-    try:
-        # Require authentication for dev endpoint
-        auth_header = request.headers.get('Authorization')
-        
-        if not auth_header or not auth_header.startswith('Bearer '):
-            return jsonify({'error': 'Authentication required'}), 401
-        
-        token = auth_header.split('Bearer ')[1]
-        user_info = current_app.firebase_service.verify_token(token)
-        
-        if not user_info:
-            return jsonify({'error': 'Invalid token'}), 401
-        
+    try:        
         data = request.get_json()
-        
+        print(data)
         if not data:
             return jsonify({'error': 'No data provided'}), 400
         
