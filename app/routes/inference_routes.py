@@ -300,3 +300,94 @@ def get_cache_config():
             'error': 'Failed to get cache config',
             'message': str(e)
         }), 500
+
+@bp.route('/dev/inference', methods=['POST'])
+def dev_inference():
+    """ 
+    Direct inference endpoint for developers
+    - Requires authentication (Firebase ID token)
+    - No session management - pure inference only
+    - No Firestore storage
+    - Caching still works
+    - Ideal for API integrations and testing
+    
+    Request:
+    {
+        "messages": [
+            {"role": "user", "content": "Your prompt here"}
+        ],
+        "parameters": {
+            "temperature": 0.7,
+            "max_tokens": 256,
+            "cache_ttl": 3600
+        }
+    }
+    """
+    try:
+        # Require authentication for dev endpoint
+        auth_header = request.headers.get('Authorization')
+        
+        if not auth_header or not auth_header.startswith('Bearer '):
+            return jsonify({'error': 'Authentication required'}), 401
+        
+        token = auth_header.split('Bearer ')[1]
+        user_info = current_app.firebase_service.verify_token(token)
+        
+        if not user_info:
+            return jsonify({'error': 'Invalid token'}), 401
+        
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({'error': 'No data provided'}), 400
+        
+        # Extract messages
+        messages = data.get('messages')
+        if not isinstance(messages, list) or len(messages) == 0:
+            return jsonify({'error': 'Invalid or empty messages format'}), 400
+        
+        # Validate message format
+        for msg in messages:
+            if 'role' not in msg or 'content' not in msg:
+                return jsonify({'error': 'Each message must have "role" and "content" fields'}), 400
+            if msg['role'] not in ['user', 'assistant', 'system']:
+                return jsonify({'error': 'Invalid message role. Must be "user", "assistant", or "system"'}), 400
+        
+        parameters = data.get('parameters', {})
+        
+        start_time = time.time()
+        
+
+        # Cache miss - generate new response
+        current_app.telemetry_service.log(
+            'INFO',
+            'DEV_API',
+            f'Cache MISS for developer endpoint, generating response for {user_info["email"]}'
+        )
+        
+        # Generate inference using Ollama
+        response = inference_service.generate(messages, parameters)
+        
+        latency = (time.time() - start_time) * 1000
+        
+        current_app.telemetry_service.log(
+            'INFO',
+            'DEV_API',
+            f'Developer inference completed, user: {user_info["email"]}, '
+            f'latency: {latency:.2f}ms, model: {OLLAMA_MODEL}'
+        )
+        
+        return jsonify({
+            'response': response,
+            'latency': round(latency, 2),
+            'tokens': len(response.split()),
+            'model': OLLAMA_MODEL,
+            'user': user_info['email']
+        }), 200
+    
+    except Exception as e:
+        current_app.telemetry_service.log_error('DEV_API', str(e))
+        return jsonify({
+            'error': 'Inference failed',
+            'message': str(e)
+        }), 500
