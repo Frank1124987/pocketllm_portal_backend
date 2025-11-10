@@ -68,7 +68,7 @@ def create_app():
         if request.method == 'OPTIONS':
             response = app.make_default_options_response()
             # !TODO: when production, change to actual frontend domain
-            response.headers['Access-Control-Allow-Origin'] = 'https://pocketllmportal.netlify.app/'
+            response.headers['Access-Control-Allow-Origin'] = 'https://pocketllmportal.netlify.app'
             response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
             response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, Accept'
             response.headers['Access-Control-Max-Age'] = '3600'
@@ -80,7 +80,7 @@ def create_app():
     def after_request(response):
         """Add CORS headers to all responses"""
         # !TODO: when production, change to actual frontend domain
-        response.headers['Access-Control-Allow-Origin'] = 'https://pocketllmportal.netlify.app/'
+        response.headers['Access-Control-Allow-Origin'] = 'https://pocketllmportal.netlify.app'
         response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
         response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, Accept'
         return response
