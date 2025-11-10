@@ -26,6 +26,7 @@ wheels/
 # Firebase
 firebase-credentials.json
 *-firebase-adminsdk-*.json
+firebase-admin.json
 
 # Environment
 .env
